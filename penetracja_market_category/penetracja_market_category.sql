@@ -6,7 +6,7 @@
 -- P1  - klient = TOP_LEVEL
 -- P2  - klient = SOLDTO
 -- MARKET_CATEGORY: SHARED.T_PRODUCT_HIERARCHY po T_PRODUCT.SUBCATEGORY_CODE
--- Departament: SHARED.T_USFA_SALES_FORCE_HIERARCHY.BUSINESS_LINE po SALES_FORCE_REGION_CODE
+-- Departament: T_SOLDTO.SALES_FORCE_TYPE (P1: SOLDTO lidera grupy, P2: samo SOLDTO)
 -- =====================================================================
 
 -- === K0 Kontrola: lista MARKET_CATEGORY w sprzedazy 01.01-31.10.2026 (czy siatka ma wszystkie kategorie)
@@ -37,10 +37,10 @@ GROUP  BY NVL(mc.MARKET_CATEGORY, 'BRAK KATEGORII')
 ORDER  BY 3 DESC;
 
 
--- === P1 Penetracja MARKET_CATEGORY - klient = TOP_LEVEL (lider grupy; region i departament = region SOLDTO lidera)
+-- === P1 Penetracja MARKET_CATEGORY - klient = TOP_LEVEL (lider grupy; region i departament z SOLDTO lidera)
 --   Okres: faktury 01.01.2026 - 31.10.2026. Aktywny klient = sprzedaz netto > 0 w okresie;
 --   aktywny w kategorii = sprzedaz netto > 0 w tej kategorii. % = aktywni w kategorii / aktywni ogolem.
---   Wiersze: Departament (BUSINESS_LINE) x Region, sumy departamentow i RAZEM (liczba unikatowych klientow).
+--   Wiersze: Departament (T_SOLDTO.SALES_FORCE_TYPE) x Region, sumy departamentow i RAZEM (liczba unikatowych klientow).
 WITH linie AS (
     SELECT til.SOLDTO_NUMBER,
            til.PRODUCT_REFERENCE,
@@ -67,13 +67,6 @@ region AS (
     FROM   SHARED.T_SALES_FORCE_REGION sfr
     WHERE  sfr.COUNTRY_CODE  = 'PL'
       AND  sfr.LANGUAGE_CODE = 'POLISH'
-),
-dept AS (                                       -- Departament = BUSINESS_LINE regionu
-    SELECT h.SALES_FORCE_REGION_CODE,
-           MAX(h.BUSINESS_LINE)                                             AS DEPARTAMENT
-    FROM   SHARED.T_USFA_SALES_FORCE_HIERARCHY h
-    WHERE  NVL(h.DELETION_FLAG, 'N') <> 'Y'
-    GROUP  BY h.SALES_FORCE_REGION_CODE
 ),
 f AS (
     SELECT COALESCE(ts.NATIONAL_LEADER_NUMBER, l.SOLDTO_NUMBER)                                                          AS KLIENT,
@@ -97,13 +90,12 @@ klient_mc AS (                                  -- aktywni w kategorii
 przypis AS (                                    -- region i departament klienta
     SELECT k.KLIENT,
            NVL(r.SALES_FORCE_REGION, 'BRAK REGIONU')                        AS REGION,
-           NVL(d.DEPARTAMENT, 'BRAK DEPARTAMENTU')                          AS DEPARTAMENT
+           NVL(tk.SALES_FORCE_TYPE, 'BRAK DEPARTAMENTU')                    AS DEPARTAMENT
     FROM   klient k
     LEFT JOIN POLAND.T_SOLDTO tk
            ON  tk.SOLDTO_NUMBER = k.KLIENT
            AND tk.COUNTRY_CODE  = 'PL'
     LEFT JOIN region r ON r.SALES_FORCE_REGION_CODE = tk.SALES_FORCE_REGION_CODE
-    LEFT JOIN dept d   ON d.SALES_FORCE_REGION_CODE = tk.SALES_FORCE_REGION_CODE
 ),
 b AS (
     SELECT p.KLIENT, p.REGION, p.DEPARTAMENT, km.MC
@@ -114,35 +106,49 @@ SELECT CASE WHEN GROUPING(b.DEPARTAMENT) = 1 THEN 'RAZEM' ELSE b.DEPARTAMENT END
        CASE WHEN GROUPING(b.DEPARTAMENT) = 1 THEN '-'
             WHEN GROUPING(b.REGION) = 1      THEN 'RAZEM DEPARTAMENT'
             ELSE b.REGION END                                               AS REGION_W,
-       COUNT(DISTINCT b.KLIENT)                                             AS AKTYWNI_TOTAL,
+       COUNT(DISTINCT b.KLIENT)                                                AS AKTYWNI_TOTAL,
        COUNT(DISTINCT CASE WHEN b.MC = 'Office' THEN b.KLIENT END)             AS N_OFFICE,
        ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Office' THEN b.KLIENT END)
              / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_OFFICE,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Paper' THEN b.KLIENT END)              AS N_PAPER,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Paper' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_PAPER,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Print Supplies' THEN b.KLIENT END)     AS N_PRINT_SUPPLIES,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Print Supplies' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_PRINT_SUPPLIES,
        COUNT(DISTINCT CASE WHEN b.MC = 'Tech' THEN b.KLIENT END)               AS N_TECH,
        ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Tech' THEN b.KLIENT END)
              / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_TECH,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Furniture' THEN b.KLIENT END)          AS N_FURNITURE,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Furniture' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_FURNITURE,
        COUNT(DISTINCT CASE WHEN b.MC = 'Hygiene' THEN b.KLIENT END)            AS N_HYGIENE,
        ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Hygiene' THEN b.KLIENT END)
              / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_HYGIENE,
-       COUNT(DISTINCT CASE WHEN b.MC = 'Safety' THEN b.KLIENT END)             AS N_SAFETY,
-       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Safety' THEN b.KLIENT END)
-             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_SAFETY,
        COUNT(DISTINCT CASE WHEN b.MC = 'Catering' THEN b.KLIENT END)           AS N_CATERING,
        ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Catering' THEN b.KLIENT END)
              / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_CATERING,
-       COUNT(DISTINCT CASE WHEN b.MC NOT IN ('Office', 'Tech', 'Hygiene', 'Safety', 'Catering', 'BRAK KATEGORII') THEN b.KLIENT END) AS N_POZOSTALE,
-       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC NOT IN ('Office', 'Tech', 'Hygiene', 'Safety', 'Catering', 'BRAK KATEGORII') THEN b.KLIENT END)
-             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_POZOSTALE,
-       COUNT(DISTINCT CASE WHEN b.MC = 'BRAK KATEGORII' THEN b.KLIENT END)     AS N_BRAK_KATEGORII
+       COUNT(DISTINCT CASE WHEN b.MC = 'Safety' THEN b.KLIENT END)             AS N_SAFETY,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Safety' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_SAFETY,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Packaging' THEN b.KLIENT END)          AS N_PACKAGING,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Packaging' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_PACKAGING,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Others' THEN b.KLIENT END)             AS N_OTHERS,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Others' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_OTHERS,
+       COUNT(DISTINCT CASE WHEN b.MC = 'BRAK KATEGORII' THEN b.KLIENT END)     AS N_BRAK_KATEGORII,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'BRAK KATEGORII' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_BRAK_KATEGORII
 FROM   b
 GROUP  BY ROLLUP(b.DEPARTAMENT, b.REGION)
 ORDER  BY GROUPING(b.DEPARTAMENT), b.DEPARTAMENT, GROUPING(b.REGION), b.REGION;
 
 
--- === P2 Penetracja MARKET_CATEGORY - klient = SOLDTO (region i departament = region tego SOLDTO)
+-- === P2 Penetracja MARKET_CATEGORY - klient = SOLDTO (region i departament z tego SOLDTO)
 --   Okres: faktury 01.01.2026 - 31.10.2026. Aktywny klient = sprzedaz netto > 0 w okresie;
 --   aktywny w kategorii = sprzedaz netto > 0 w tej kategorii. % = aktywni w kategorii / aktywni ogolem.
---   Wiersze: Departament (BUSINESS_LINE) x Region, sumy departamentow i RAZEM (liczba unikatowych klientow).
+--   Wiersze: Departament (T_SOLDTO.SALES_FORCE_TYPE) x Region, sumy departamentow i RAZEM (liczba unikatowych klientow).
 WITH linie AS (
     SELECT til.SOLDTO_NUMBER,
            til.PRODUCT_REFERENCE,
@@ -170,13 +176,6 @@ region AS (
     WHERE  sfr.COUNTRY_CODE  = 'PL'
       AND  sfr.LANGUAGE_CODE = 'POLISH'
 ),
-dept AS (                                       -- Departament = BUSINESS_LINE regionu
-    SELECT h.SALES_FORCE_REGION_CODE,
-           MAX(h.BUSINESS_LINE)                                             AS DEPARTAMENT
-    FROM   SHARED.T_USFA_SALES_FORCE_HIERARCHY h
-    WHERE  NVL(h.DELETION_FLAG, 'N') <> 'Y'
-    GROUP  BY h.SALES_FORCE_REGION_CODE
-),
 f AS (
     SELECT l.SOLDTO_NUMBER                                                          AS KLIENT,
            NVL(mc.MARKET_CATEGORY, 'BRAK KATEGORII')                        AS MC,
@@ -199,13 +198,12 @@ klient_mc AS (                                  -- aktywni w kategorii
 przypis AS (                                    -- region i departament klienta
     SELECT k.KLIENT,
            NVL(r.SALES_FORCE_REGION, 'BRAK REGIONU')                        AS REGION,
-           NVL(d.DEPARTAMENT, 'BRAK DEPARTAMENTU')                          AS DEPARTAMENT
+           NVL(tk.SALES_FORCE_TYPE, 'BRAK DEPARTAMENTU')                    AS DEPARTAMENT
     FROM   klient k
     LEFT JOIN POLAND.T_SOLDTO tk
            ON  tk.SOLDTO_NUMBER = k.KLIENT
            AND tk.COUNTRY_CODE  = 'PL'
     LEFT JOIN region r ON r.SALES_FORCE_REGION_CODE = tk.SALES_FORCE_REGION_CODE
-    LEFT JOIN dept d   ON d.SALES_FORCE_REGION_CODE = tk.SALES_FORCE_REGION_CODE
 ),
 b AS (
     SELECT p.KLIENT, p.REGION, p.DEPARTAMENT, km.MC
@@ -216,26 +214,40 @@ SELECT CASE WHEN GROUPING(b.DEPARTAMENT) = 1 THEN 'RAZEM' ELSE b.DEPARTAMENT END
        CASE WHEN GROUPING(b.DEPARTAMENT) = 1 THEN '-'
             WHEN GROUPING(b.REGION) = 1      THEN 'RAZEM DEPARTAMENT'
             ELSE b.REGION END                                               AS REGION_W,
-       COUNT(DISTINCT b.KLIENT)                                             AS AKTYWNI_TOTAL,
+       COUNT(DISTINCT b.KLIENT)                                                AS AKTYWNI_TOTAL,
        COUNT(DISTINCT CASE WHEN b.MC = 'Office' THEN b.KLIENT END)             AS N_OFFICE,
        ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Office' THEN b.KLIENT END)
              / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_OFFICE,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Paper' THEN b.KLIENT END)              AS N_PAPER,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Paper' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_PAPER,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Print Supplies' THEN b.KLIENT END)     AS N_PRINT_SUPPLIES,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Print Supplies' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_PRINT_SUPPLIES,
        COUNT(DISTINCT CASE WHEN b.MC = 'Tech' THEN b.KLIENT END)               AS N_TECH,
        ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Tech' THEN b.KLIENT END)
              / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_TECH,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Furniture' THEN b.KLIENT END)          AS N_FURNITURE,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Furniture' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_FURNITURE,
        COUNT(DISTINCT CASE WHEN b.MC = 'Hygiene' THEN b.KLIENT END)            AS N_HYGIENE,
        ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Hygiene' THEN b.KLIENT END)
              / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_HYGIENE,
-       COUNT(DISTINCT CASE WHEN b.MC = 'Safety' THEN b.KLIENT END)             AS N_SAFETY,
-       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Safety' THEN b.KLIENT END)
-             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_SAFETY,
        COUNT(DISTINCT CASE WHEN b.MC = 'Catering' THEN b.KLIENT END)           AS N_CATERING,
        ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Catering' THEN b.KLIENT END)
              / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_CATERING,
-       COUNT(DISTINCT CASE WHEN b.MC NOT IN ('Office', 'Tech', 'Hygiene', 'Safety', 'Catering', 'BRAK KATEGORII') THEN b.KLIENT END) AS N_POZOSTALE,
-       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC NOT IN ('Office', 'Tech', 'Hygiene', 'Safety', 'Catering', 'BRAK KATEGORII') THEN b.KLIENT END)
-             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_POZOSTALE,
-       COUNT(DISTINCT CASE WHEN b.MC = 'BRAK KATEGORII' THEN b.KLIENT END)     AS N_BRAK_KATEGORII
+       COUNT(DISTINCT CASE WHEN b.MC = 'Safety' THEN b.KLIENT END)             AS N_SAFETY,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Safety' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_SAFETY,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Packaging' THEN b.KLIENT END)          AS N_PACKAGING,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Packaging' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_PACKAGING,
+       COUNT(DISTINCT CASE WHEN b.MC = 'Others' THEN b.KLIENT END)             AS N_OTHERS,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'Others' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_OTHERS,
+       COUNT(DISTINCT CASE WHEN b.MC = 'BRAK KATEGORII' THEN b.KLIENT END)     AS N_BRAK_KATEGORII,
+       ROUND(100 * COUNT(DISTINCT CASE WHEN b.MC = 'BRAK KATEGORII' THEN b.KLIENT END)
+             / NULLIF(COUNT(DISTINCT b.KLIENT), 0), 1) AS PCT_BRAK_KATEGORII
 FROM   b
 GROUP  BY ROLLUP(b.DEPARTAMENT, b.REGION)
 ORDER  BY GROUPING(b.DEPARTAMENT), b.DEPARTAMENT, GROUPING(b.REGION), b.REGION;
