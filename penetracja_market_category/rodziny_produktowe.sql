@@ -1,8 +1,8 @@
 -- =====================================================================
 -- rodziny_produktowe.sql
 -- Ile rodzin produktowych (T_PRODUCT.FAMILY_CODE) kupuja klienci - mediana,
--- osobno wg departamentu (T_SOLDTO.SALES_FORCE_TYPE: SMB / CORPORATE ...) i MARKET_CATEGORY.
--- Okres 01.01.2026 - 31.10.2026. Klient = TOP_LEVEL (lider grupy; departament z SOLDTO lidera).
+-- wg departamentu (T_SOLDTO.SALES_FORCE_TYPE: SMB / CORPORATE ...), biznes linii (region SOLDTO) i MARKET_CATEGORY.
+-- Okres 01.01.2026 - 31.10.2026. Klient = TOP_LEVEL (lider grupy; departament i biznes linia z SOLDTO lidera).
 --   Wersja po SOLDTO: w CTE f zamienic KLIENT na l.SOLDTO_NUMBER.
 -- Klient aktywny = sprzedaz netto > 0 w okresie; rodzina kupiona = sprzedaz netto > 0 w rodzinie.
 -- NBS = EXCLUSION_LIST_CODE KF1-KF3 (jak w penetracji), wyjete z MARKET_CATEGORY.
@@ -10,7 +10,7 @@
 --          RODZIN_W_KARTOTECE = rodziny w POLAND.T_PRODUCT (PL, nieusuniete) w danej kategorii.
 -- =====================================================================
 
--- === R1 Mediana liczby rodzin produktowych na klienta: departament x MARKET_CATEGORY
+-- === R1 Mediana liczby rodzin produktowych na klienta: departament x biznes linia x MARKET_CATEGORY
 WITH linie AS (
     SELECT til.SOLDTO_NUMBER,
            til.PRODUCT_REFERENCE,
@@ -47,13 +47,36 @@ f AS (
            AND tpr.COUNTRY_CODE      = 'PL'
     LEFT JOIN mc ON mc.SUBCATEGORY_CODE = tpr.SUBCATEGORY_CODE
 ),
-klient AS (                                     -- aktywni ogolem + departament
+region_bl AS (                                  -- biznes linia = region SOLDTO (jak na slajdach)
+    SELECT sfr.SALES_FORCE_REGION_CODE,
+           CASE
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE 'IS %'
+                 OR UPPER(sfr.SALES_FORCE_REGION) = 'IS'              THEN 'IS'
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE 'FS %'
+                 OR UPPER(sfr.SALES_FORCE_REGION) = 'FS'              THEN 'FS'
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE '%MID MARKET%'   THEN 'MM'
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE '%QUARANT%'      THEN 'KWARANTANNA'
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE '%OTHER SMB%'    THEN 'OTHER SMB'
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE '%K' || CHR(38) || 'N%' THEN 'KN'
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE '%STRATEG%'      THEN 'STRATEGIC'
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE '%INTERNAT%'     THEN 'INTERNATIONAL'
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE '%PUBLI%'        THEN 'PUBLIC'
+               WHEN UPPER(sfr.SALES_FORCE_REGION) LIKE '%OTHER CA%'     THEN 'OTHER CA'
+               ELSE                                                          'BRAK'
+           END                                                              AS BIZNES_LINIA
+    FROM   SHARED.T_SALES_FORCE_REGION sfr
+    WHERE  sfr.COUNTRY_CODE  = 'PL'
+      AND  sfr.LANGUAGE_CODE = 'POLISH'
+),
+klient AS (                                     -- aktywni ogolem + departament + biznes linia
     SELECT k.KLIENT,
-           NVL(tk.SALES_FORCE_TYPE, 'BRAK DEPARTAMENTU')                    AS DEPARTAMENT
+           NVL(tk.SALES_FORCE_TYPE, 'BRAK DEPARTAMENTU')                    AS DEPARTAMENT,
+           NVL(rb.BIZNES_LINIA, 'BRAK')                                     AS BIZNES_LINIA
     FROM  (SELECT KLIENT FROM f GROUP BY KLIENT HAVING SUM(SALES_AMOUNT) > 0) k
     LEFT JOIN POLAND.T_SOLDTO tk
            ON  tk.SOLDTO_NUMBER = k.KLIENT
            AND tk.COUNTRY_CODE  = 'PL'
+    LEFT JOIN region_bl rb ON rb.SALES_FORCE_REGION_CODE = tk.SALES_FORCE_REGION_CODE
 ),
 kf AS (                                         -- rodziny kupione przez klienta (saldo > 0)
     SELECT f.KLIENT, f.MC, f.FAMILY_CODE
@@ -99,6 +122,9 @@ kartoteka AS (                                  -- "z ilu": rodziny w kartotece 
 ),
 agr AS (
     SELECT CASE WHEN GROUPING(k.DEPARTAMENT) = 1 THEN 'RAZEM' ELSE k.DEPARTAMENT END AS DEPARTAMENT_W,
+           CASE WHEN GROUPING(k.DEPARTAMENT) = 1  THEN '-'
+                WHEN GROUPING(k.BIZNES_LINIA) = 1 THEN 'RAZEM DEPARTAMENT'
+                ELSE k.BIZNES_LINIA END                                     AS BIZNES_LINIA_W,
            p.MC,
            COUNT(*)                                                         AS KLIENCI,
            MEDIAN(p.RODZIN)                                                 AS MEDIANA_RODZIN,
@@ -108,9 +134,10 @@ agr AS (
            MAX(p.RODZIN)                                                    AS MAX_RODZIN
     FROM   per_klient p
     JOIN   klient k ON k.KLIENT = p.KLIENT
-    GROUP  BY GROUPING SETS ((k.DEPARTAMENT, p.MC), (p.MC))
+    GROUP  BY GROUPING SETS ((k.DEPARTAMENT, k.BIZNES_LINIA, p.MC), (k.DEPARTAMENT, p.MC), (p.MC))
 )
 SELECT a.DEPARTAMENT_W,
+       a.BIZNES_LINIA_W,
        a.MC                                                                 AS MARKET_CATEGORY,
        a.KLIENCI,
        a.MEDIANA_RODZIN,
@@ -124,4 +151,5 @@ SELECT a.DEPARTAMENT_W,
 FROM   agr a
 LEFT JOIN sprzedane s  ON s.MC  = a.MC
 LEFT JOIN kartoteka kt ON kt.MC = a.MC
-ORDER  BY CASE WHEN a.DEPARTAMENT_W = 'RAZEM' THEN 1 ELSE 0 END, a.DEPARTAMENT_W, a.MC;
+ORDER  BY CASE WHEN a.DEPARTAMENT_W = 'RAZEM' THEN 1 ELSE 0 END, a.DEPARTAMENT_W,
+          CASE WHEN a.BIZNES_LINIA_W = 'RAZEM DEPARTAMENT' THEN 1 ELSE 0 END, a.BIZNES_LINIA_W, a.MC;
